@@ -1,0 +1,352 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Deriv Tick Watcher — Live Synthetic Index Monitor &amp; Paper Simulator</title>
+  <meta
+    name="description"
+    content="Free static monitor for Deriv 1-second Volatility synthetic indices. Live public WebSocket ticks, price chart, 100/500/1000-tick last-digit counts, paper-only Matches simulator, DBot XML download, and Python tick reader."
+  />
+  <meta name="color-scheme" content="dark" />
+  <meta name="theme-color" content="#0b0e13" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23121720'/%3E%3Cpath d='M5 20h5l3.2-9 4.2 12 3.3-7H27' fill='none' stroke='%2322c58e' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='25' cy='16' r='2.4' fill='%23f5a623'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="site-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+            <path d="M2.5 14.5h3.8l2.5-7 3.5 10 2.6-5.5h6.6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="20" cy="12" r="2" fill="#f5a623" />
+          </svg>
+        </span>
+        <div class="brand-text">
+          <h1>Deriv Tick Watcher</h1>
+          <p class="brand-sub">Read-only public market feed · No login, token, or real trading</p>
+        </div>
+      </div>
+
+      <div class="connection-panel" aria-live="polite">
+        <div id="statusBadge" class="status-badge status-reconnecting" role="status">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="statusText">Connecting…</span>
+        </div>
+        <span id="latencyText" class="conn-meta tabular" title="WebSocket ping round-trip latency">— ms</span>
+        <button id="reconnectBtn" type="button" class="btn btn-subtle btn-sm" title="Reconnect WebSocket feed">
+          Reconnect
+        </button>
+      </div>
+    </header>
+
+    <!-- Error banner (hidden when healthy) -->
+    <div id="errorBanner" class="alert-banner" role="alert" hidden>
+      <div class="alert-content">
+        <strong id="errorTitle">Connection issue</strong>
+        <span id="errorMessage">Unable to reach the public Deriv WebSocket.</span>
+      </div>
+      <button id="errorRetryBtn" type="button" class="btn btn-subtle btn-sm">Retry now</button>
+    </div>
+
+    <!-- Symbol selector + Live Spot Strip -->
+    <section class="market-strip" aria-label="Symbol selector and live price">
+      <div class="symbol-tabs" role="tablist" aria-label="Synthetic index symbols">
+        <button type="button" class="symbol-tab" role="tab" aria-selected="false" data-symbol="1HZ10V">
+          <span class="sym-code">1HZ10V</span>
+          <span class="sym-label">Vol 10 (1s)</span>
+        </button>
+        <button type="button" class="symbol-tab is-active" role="tab" aria-selected="true" data-symbol="1HZ25V">
+          <span class="sym-code">1HZ25V</span>
+          <span class="sym-label">Vol 25 (1s)</span>
+        </button>
+        <button type="button" class="symbol-tab" role="tab" aria-selected="false" data-symbol="1HZ50V">
+          <span class="sym-code">1HZ50V</span>
+          <span class="sym-label">Vol 50 (1s)</span>
+        </button>
+        <button type="button" class="symbol-tab" role="tab" aria-selected="false" data-symbol="1HZ75V">
+          <span class="sym-code">1HZ75V</span>
+          <span class="sym-label">Vol 75 (1s)</span>
+        </button>
+        <button type="button" class="symbol-tab" role="tab" aria-selected="false" data-symbol="1HZ100V">
+          <span class="sym-code">1HZ100V</span>
+          <span class="sym-label">Vol 100 (1s)</span>
+        </button>
+      </div>
+
+      <div class="spot-readout">
+        <div class="spot-main">
+          <span class="spot-label">Live quote</span>
+          <div class="spot-price-wrap">
+            <span id="spotPrice" class="spot-price tabular" aria-label="Current price">
+              <span class="price-head">—</span><span id="currentLastDigit" class="price-last-digit is-empty"></span>
+            </span>
+            <span id="spotDelta" class="spot-delta tabular">—</span>
+          </div>
+        </div>
+        <div class="spot-meta">
+          <div class="meta-pair">
+            <span class="meta-key">Last digit</span>
+            <span id="liveDigitBadge" class="live-digit-pill tabular">—</span>
+          </div>
+          <div class="meta-pair">
+            <span class="meta-key">Updated</span>
+            <span id="lastTickTime" class="meta-val tabular">—</span>
+          </div>
+          <div class="meta-pair">
+            <span class="meta-key">Decimals</span>
+            <span id="pipSizeVal" class="meta-val tabular">—</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Dashboard Grid -->
+    <main class="main-grid">
+      <!-- Price Chart -->
+      <section class="panel chart-panel" aria-labelledby="chartHeading">
+        <div class="panel-header">
+          <div>
+            <h2 id="chartHeading">Price Stream</h2>
+            <p id="chartSubtitle" class="panel-sub">Waiting for tick history from Deriv public WebSocket…</p>
+          </div>
+          <div class="chart-stats tabular">
+            <span class="stat-chip">H <strong id="rangeHigh">—</strong></span>
+            <span class="stat-chip">L <strong id="rangeLow">—</strong></span>
+            <span class="stat-chip">Δ <strong id="rangeDelta">—</strong></span>
+          </div>
+        </div>
+
+        <div class="chart-wrap">
+          <canvas id="priceChart" aria-label="Line chart of recent synthetic index prices"></canvas>
+          <div id="chartTooltip" class="chart-tooltip" hidden></div>
+          <div id="chartEmpty" class="chart-empty">Loading live ticks…</div>
+        </div>
+
+        <div class="digit-tape-section">
+          <div class="tape-label">Recent digits</div>
+          <div id="digitTape" class="digit-tape tabular" aria-label="Most recent last digits"></div>
+        </div>
+      </section>
+
+      <!-- Last Digit Distribution -->
+      <section class="panel digits-panel" aria-labelledby="digitsHeading">
+        <div class="panel-header">
+          <div>
+            <h2 id="digitsHeading">Last-Digit Distribution</h2>
+            <p id="digitsSubtitle" class="panel-sub">Descriptive counts over the selected tick window</p>
+          </div>
+          <div class="segmented" role="group" aria-label="Tick window size">
+            <button type="button" class="seg-btn is-active" data-window="100" aria-pressed="true">100</button>
+            <button type="button" class="seg-btn" data-window="500" aria-pressed="false">500</button>
+            <button type="button" class="seg-btn" data-window="1000" aria-pressed="false">1000</button>
+          </div>
+        </div>
+
+        <div class="digits-summary tabular">
+          <div class="summary-item">
+            <span class="summary-key">Sample</span>
+            <span id="sampleCount" class="summary-val">0 / 100</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-key">Highest (sample)</span>
+            <span id="sampleMax" class="summary-val">—</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-key">Lowest (sample)</span>
+            <span id="sampleMin" class="summary-val">—</span>
+          </div>
+          <div class="summary-item">
+            <span class="summary-key">Uniform ref</span>
+            <span class="summary-val">10.0%</span>
+          </div>
+        </div>
+
+        <div id="digitGrid" class="digit-grid" aria-label="Observed frequency for digits 0 through 9">
+          <!-- Populated by app.js -->
+        </div>
+
+        <p class="disclaimer-note">
+          <strong>Descriptive history only:</strong> Past digit counts do not predict the next tick.
+          Deriv 1-second volatility indices are synthetic random series where each tick&rsquo;s last digit
+          is independent of prior frequencies. Click any digit above to select it in the simulator.
+        </p>
+      </section>
+
+      <!-- Paper-Only Matches Simulator -->
+      <section class="panel simulator-panel" aria-labelledby="simHeading">
+        <div class="panel-header">
+          <div>
+            <h2 id="simHeading">Matches Simulator</h2>
+            <p class="panel-sub">Paper-only tracking on live ticks · No real trades or accounts</p>
+          </div>
+          <span id="simStatePill" class="sim-state-pill">Idle</span>
+        </div>
+
+        <div class="sim-layout">
+          <!-- Controls -->
+          <div class="sim-controls">
+            <div class="field-group">
+              <div class="field-label-row">
+                <span id="simDigitLabel" class="field-label">Target digit (0–9)</span>
+                <span class="field-hint">Picked: <strong id="simDigitReadout" class="tabular">6</strong></span>
+              </div>
+              <div id="simDigitPicker" class="digit-picker" role="group" aria-labelledby="simDigitLabel">
+                <!-- Populated by app.js -->
+              </div>
+            </div>
+
+            <div class="input-row">
+              <div class="field-group">
+                <label for="simStake">Pretend stake (USD)</label>
+                <input id="simStake" type="number" min="0.01" max="10000" step="0.01" value="0.35" inputmode="decimal" />
+                <div class="chip-row" aria-label="Quick stake presets">
+                  <button type="button" class="chip-btn" data-stake="0.35">0.35</button>
+                  <button type="button" class="chip-btn" data-stake="1">1.00</button>
+                  <button type="button" class="chip-btn" data-stake="5">5.00</button>
+                  <button type="button" class="chip-btn" data-stake="10">10.00</button>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label for="simMultiplier">Payout multiplier (total return)</label>
+                <input id="simMultiplier" type="number" min="1.01" max="100" step="0.05" value="9.00" inputmode="decimal" />
+                <div class="chip-row" aria-label="Quick payout multiplier presets">
+                  <button type="button" class="chip-btn" data-mult="8.50">8.5×</button>
+                  <button type="button" class="chip-btn" data-mult="9.00">9.0×</button>
+                  <button type="button" class="chip-btn" data-mult="9.09">9.09×</button>
+                  <button type="button" class="chip-btn" data-mult="9.50">9.5×</button>
+                </div>
+              </div>
+            </div>
+
+            <div id="simPayoffPreview" class="payoff-preview tabular">
+              Win: <strong class="pos">+$2.80</strong> · Loss: <strong class="neg">−$0.35</strong> · Break-even hit rate: <strong>11.1%</strong>
+            </div>
+
+            <div class="sim-actions">
+              <button id="simToggleBtn" type="button" class="btn btn-primary">Start simulation</button>
+              <button id="simStepBtn" type="button" class="btn btn-subtle" title="Test the very next single live tick">Test next 1 tick</button>
+              <button id="simResetBtn" type="button" class="btn btn-ghost">Reset</button>
+            </div>
+          </div>
+
+          <!-- Results -->
+          <div class="sim-results">
+            <div class="metrics-grid tabular">
+              <div class="metric-cell">
+                <span class="metric-label">Simulated P&amp;L</span>
+                <span id="simProfit" class="metric-val">$0.00</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-label">Wins / Losses</span>
+                <span id="simRecord" class="metric-val">0 / 0</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-label">Hit rate</span>
+                <span id="simWinRate" class="metric-val">—</span>
+              </div>
+              <div class="metric-cell">
+                <span class="metric-label">Streak (best W / L)</span>
+                <span id="simStreak" class="metric-val">—</span>
+              </div>
+            </div>
+
+            <div class="equity-wrap">
+              <div class="equity-head">
+                <span>Cumulative pretend P&amp;L</span>
+                <span id="simTradesTotal" class="tabular">0 ticks</span>
+              </div>
+              <canvas id="equityChart" aria-label="Simulator cumulative profit and loss sparkline"></canvas>
+            </div>
+
+            <div class="log-wrap">
+              <table class="sim-table tabular">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    <th>Price</th>
+                    <th>Digit</th>
+                    <th>Pick</th>
+                    <th>Result</th>
+                    <th class="align-right">P&amp;L</th>
+                  </tr>
+                </thead>
+                <tbody id="simLogBody">
+                  <tr>
+                    <td colspan="6" class="empty-row">Start simulation or arm 1 tick to record outcomes on incoming live ticks.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Companion Downloads & Info -->
+    <section class="tools-grid" aria-label="Downloads and technical notes">
+      <article class="panel tool-card">
+        <div class="tool-head">
+          <h2>DBot XML Download</h2>
+          <span class="file-tag">matches-bot.xml</span>
+        </div>
+        <p class="tool-desc">
+          Single-shot Deriv Bot configuration: <strong>Digits</strong> &rarr; <strong>Matches/Differs</strong>
+          &rarr; <strong>Matches</strong>, <strong>1 tick</strong>, digit <strong>6</strong>,
+          <strong>0.35 USD</strong> stake, <strong>one trade per Run</strong> (no auto-restart loop),
+          defaulting to <code>1HZ25V</code>.
+        </p>
+        <div class="tool-actions">
+          <a href="matches-bot.xml" download="matches-bot.xml" class="btn btn-subtle">Download matches-bot.xml</a>
+        </div>
+        <p class="tool-footnote">
+          Import manually in Deriv Bot if you choose to review or test it on a demo account. This website does not run bots or connect to any account.
+        </p>
+      </article>
+
+      <article class="panel tool-card">
+        <div class="tool-head">
+          <h2>Terminal Tick Reader</h2>
+          <span class="file-tag">ticks.py</span>
+        </div>
+        <p class="tool-desc">
+          Minimal Python script that streams live prices and exact last digits from the public Deriv WebSocket
+          using <code>pip_size</code> formatting so trailing zeros are never dropped.
+        </p>
+        <div class="code-line">
+          <code id="pyCmd">pip install websockets &amp;&amp; python3 ticks.py 1HZ25V</code>
+          <button id="copyPyBtn" type="button" class="btn btn-ghost btn-sm">Copy</button>
+        </div>
+        <div class="tool-actions">
+          <a href="ticks.py" download="ticks.py" class="btn btn-subtle">Download ticks.py</a>
+        </div>
+      </article>
+
+      <article class="panel tool-card">
+        <div class="tool-head">
+          <h2>Source &amp; Safety Notes</h2>
+          <span class="file-tag">Public WS</span>
+        </div>
+        <ul class="notes-list">
+          <li>Feed: <code>wss://api.derivws.com/trading/v1/options/ws/public</code></li>
+          <li>No login, API tokens, App ID, or cookies required.</li>
+          <li>No real-money trading features anywhere on this site.</li>
+          <li>Static HTML, CSS, and JS — ready for Cloudflare Pages drag-and-drop.</li>
+        </ul>
+      </article>
+    </section>
+
+    <footer class="site-footer">
+      <p>
+        Informational market viewer and paper simulator only. Not financial advice and not affiliated with Deriv.
+        Live quotes come directly from Deriv&rsquo;s public WebSocket API in your browser.
+      </p>
+    </footer>
+  </div>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
